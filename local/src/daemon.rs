@@ -60,7 +60,8 @@ fn request(
         budget as usize,
     )?;
     let expiring: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM handoffs WHERE workspace=?)",
+        "SELECT EXISTS(SELECT 1 FROM handoffs WHERE workspace=?1)
+           OR EXISTS(SELECT 1 FROM defaults d JOIN links l ON l.workspace=d.personal WHERE d.workspace=?1 AND l.lease_hours>0)",
         [ws],
         |r| r.get(0),
     )?;

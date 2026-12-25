@@ -69,7 +69,7 @@ func TestUserWorkspaceIsolation(t *testing.T) {
 		method, path string
 		body         any
 	}{
-		{"GET", "/quality", nil}, {"GET", "/map", nil}, {"GET", "/usage", nil}, {"GET", "/memories", nil}, {"GET", "/memories/" + memory.ID, nil}, {"DELETE", "/memories/" + memory.ID, nil},
+		{"POST", "/preview", map[string]any{"task": "deploy"}}, {"GET", "/quality", nil}, {"GET", "/map", nil}, {"GET", "/usage", nil}, {"GET", "/memories", nil}, {"GET", "/memories/" + memory.ID, nil}, {"DELETE", "/memories/" + memory.ID, nil},
 		{"PUT", "/memories/" + memory.ID, map[string]any{"title": "hacked", "content": "hacked", "expected_revision": 1}},
 		{"POST", "/memories", map[string]any{"title": "hacked", "content": "hacked"}},
 		{"GET", "/keys", nil}, {"POST", "/keys", map[string]any{"name": "hacked", "scope": "write"}},

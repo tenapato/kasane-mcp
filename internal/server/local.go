@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/tenapato/kasane-mcp/internal/core"
 	"github.com/tenapato/kasane-mcp/internal/decision"
@@ -13,10 +14,14 @@ import (
 )
 
 type syncRequest struct {
-	Settle string          `json:"settle,omitempty"`
-	Owner  string          `json:"owner"`
-	After  int64           `json:"after"`
-	Push   *store.Mutation `json:"push,omitempty"`
+	Receipt    string          `json:"receipt"`
+	Protocol   int             `json:"protocol"`
+	Hello      bool            `json:"hello"`
+	Generation string          `json:"generation"`
+	Settle     string          `json:"settle,omitempty"`
+	Owner      string          `json:"owner"`
+	After      int64           `json:"after"`
+	Push       *store.Mutation `json:"push,omitempty"`
 }
 
 func (a *App) sync(w http.ResponseWriter, r *http.Request) {
@@ -33,34 +38,44 @@ func (a *App) sync(w http.ResponseWriter, r *http.Request) {
 		a.failure(w, errForbidden)
 		return
 	}
-	if req.Settle != "" {
+	if req.Protocol != 2 {
+		fail(w, 426, "sync protocol 2 required")
+		return
+	}
+	result := map[string]any{"protocol": 2, "workspace": id.Workspace, "owner": id.Username, "writable": id.Scope == "write", "generation": req.Generation}
+	switch {
+	case req.Receipt != "" && (!core.ValidID(req.Receipt) || req.Push != nil || req.Settle != "" || req.Hello):
+		e = core.ErrInvalid
+	case req.Hello:
+		if req.Push != nil || req.Settle != "" || req.After != 0 {
+			a.failure(w, core.ErrInvalid)
+			return
+		}
+		result["generation"], e = a.store.Generation(r.Context())
+	case req.Owner == "" || req.Generation == "":
+		e = store.ErrGeneration
+	case req.Receipt != "":
+		result["revision"], e = a.store.Receipt(r.Context(), id.Workspace, req.Generation, req.Receipt)
+	case req.Settle != "":
 		if !core.ValidID(req.Settle) || req.Push != nil {
 			a.failure(w, core.ErrInvalid)
 			return
 		}
-		revision, e := a.store.Settle(r.Context(), id.Workspace, req.Settle)
-		if e != nil {
-			a.failure(w, e)
-			return
-		}
-		respond(w, 200, map[string]any{"workspace": id.Workspace, "owner": id.Username, "revision": revision})
+		result["revision"], e = a.store.Settle(r.Context(), id.Workspace, req.Generation, req.Settle)
+	case req.Push != nil:
+		result["revision"], e = a.store.Push(r.Context(), id.Workspace, req.Generation, *req.Push)
+	default:
+		result["events"], e = a.store.Changes(r.Context(), id.Workspace, req.Generation, req.After)
+	}
+	if errors.Is(e, store.ErrGeneration) {
+		fail(w, 412, e.Error())
 		return
 	}
-	if req.Push != nil {
-		rev, e := a.store.Push(r.Context(), id.Workspace, *req.Push)
-		if e != nil {
-			a.failure(w, e)
-			return
-		}
-		respond(w, 200, map[string]any{"workspace": id.Workspace, "owner": id.Username, "revision": rev})
-		return
-	}
-	events, e := a.store.Changes(r.Context(), id.Workspace, req.After)
 	if e != nil {
 		a.failure(w, e)
 		return
 	}
-	respond(w, 200, map[string]any{"workspace": id.Workspace, "owner": id.Username, "events": events})
+	respond(w, 200, result)
 }
 
 type startInput struct {
@@ -97,7 +112,7 @@ func (a *App) start(ctx context.Context, in startInput) (taskResult, error) {
 		return out, e
 	}
 	out.Selection = "postgres"
-	var required []core.Memory
+	required := 0
 	if len(in.Rules) > 0 {
 		// Resolve only practices present in this snapshot. Pin exact revisions
 		// before sending any explicitly selected candidates to Kaname.
@@ -138,29 +153,12 @@ func (a *App) start(ctx context.Context, in startInput) (taskResult, error) {
 		sort.SliceStable(profile, func(i, j int) bool { return priority[profile[i].ID] > priority[profile[j].ID] })
 		for _, m := range profile {
 			if priority[m.ID] == 2 {
-				required = append(required, m)
+				required++
 			}
 		}
 	}
-	reserve := min(int(fullContextCharacters(profile))+2, n/3)
-	if len(profile) == 0 {
-		reserve = 0
-	}
-	if len(required) > 0 {
-		reserve = min(n, max(reserve, int(fullContextCharacters(required))+2))
-	}
-	part := core.PackContext(notes, n-reserve)
-	if len(part.MemoryIDs) < len(notes) {
-		part.Truncated = true
-	}
-	out.Matches = part.MemoryIDs
-	if part.Truncated && part.Characters > 0 && len(profile) > 0 && n-part.Characters >= 2 {
-		part.Text += "\n\n"
-		part.Characters += 2
-	}
-	tail := core.PackContext(profile, n-part.Characters)
-	out.ContextResult = core.ContextResult{Text: part.Text + tail.Text, Characters: part.Characters + tail.Characters,
-		MemoryIDs: append(part.MemoryIDs, tail.MemoryIDs...), Truncated: part.Truncated || tail.Truncated || len(tail.MemoryIDs) < len(profile)}
+	out.ContextResult, out.Matches = packTask(notes, profile, required, n)
+	notes = notes[:min(50, len(notes))]
 	a.recordContextUsage(ctx, id.Workspace, append(notes, profile...), out.ContextResult)
 	a.store.Observe(ctx, id.Workspace, out.MemoryIDs, query != "" && len(notes) == 0)
 	return out, nil
@@ -190,4 +188,56 @@ func (a *App) quality(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, 200, report)
+}
+
+// packTask receives only authorized, ranked rows. Required practices lead the profile.
+func packTask(notes, profile []core.Memory, requiredCount, n int) (core.ContextResult, []string) {
+	overflow := len(notes) > 50
+	notes = notes[:min(len(notes), 50)]
+	required := profile[:requiredCount]
+	reserve := min(int(fullContextCharacters(profile))+2, n/3)
+	if len(profile) == 0 {
+		reserve = 0
+	}
+	if len(required) > 0 {
+		reserve = min(n, max(reserve, int(fullContextCharacters(required))+2))
+	}
+	part := core.PackContext(notes, n-reserve)
+	if len(part.MemoryIDs) < len(notes) {
+		part.Truncated = true
+	}
+	matches := part.MemoryIDs
+	if part.Truncated && part.Characters > 0 && len(profile) > 0 && n-part.Characters >= 2 {
+		part.Text += "\n\n"
+		part.Characters += 2
+	}
+	tail := core.PackContext(profile, n-part.Characters)
+	return core.ContextResult{Text: part.Text + tail.Text, Characters: part.Characters + tail.Characters,
+		MemoryIDs: append(part.MemoryIDs, tail.MemoryIDs...), Truncated: overflow || part.Truncated || tail.Truncated || len(tail.MemoryIDs) < len(profile)}, matches
+}
+
+// previewTask uses the owner route's workspace grant. A rehearsal is neither
+// an agent observation nor a reason to send task text to an external ranker.
+func (a *App) previewTask(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Task   string `json:"task"`
+		Budget int    `json:"character_budget"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	n, e := budget(in.Budget)
+	in.Task = strings.TrimSpace(in.Task)
+	if e != nil || len(in.Task) > 2048 || in.Task == "" {
+		a.failure(w, core.ErrInvalid)
+		return
+	}
+	notes, profile, e := a.store.Task(r.Context(), r.PathValue("workspace"), in.Task)
+	if e != nil {
+		a.failure(w, e)
+		return
+	}
+	packed, matches := packTask(notes, profile, 0, n)
+	w.Header().Set("Cache-Control", "no-store")
+	respond(w, 200, taskResult{ContextResult: packed, Matches: matches, Selection: "postgres"})
 }

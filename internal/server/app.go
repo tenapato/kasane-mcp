@@ -227,6 +227,7 @@ func (a *App) Handler() http.Handler {
 	workspace("GET /api/v1/workspaces/{workspace}/map", a.knowledgeMap)
 	workspace("GET /api/v1/workspaces/{workspace}/usage", a.usage)
 	workspace("GET /api/v1/workspaces/{workspace}/quality", a.quality)
+	workspace("POST /api/v1/workspaces/{workspace}/preview", a.previewTask)
 	mux.Handle("POST /api/v1/sync/{workspace}", a.agent(http.HandlerFunc(a.sync)))
 	mux.Handle("POST /api/v1/agent/start", a.agent(http.HandlerFunc(a.startHTTP)))
 	workspace("GET /api/v1/workspaces/{workspace}/memories", a.memories)

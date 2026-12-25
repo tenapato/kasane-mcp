@@ -39,6 +39,13 @@ fn call(db: &mut Connection, root: &Path, req: &Value) -> Result<Value> {
         .map(|v| v.as_str().context("invalid task"))
         .transpose()?
         .unwrap_or("");
+    let paths: Vec<String> = a
+        .get("paths")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()?
+        .unwrap_or_default();
+    let query = workflow::task_query(task, &paths)?;
+    let task = query.as_str();
     let budget = a
         .get("budget")
         .map(|v| v.as_u64().context("invalid budget"))
@@ -70,7 +77,7 @@ pub fn serve(db: &mut Connection, root: &Path) -> Result<()> {
         reply["result"]=match req["method"].as_str(){
             Some("initialize")=>json!({"protocolVersion":"2025-06-18","serverInfo":{"name":"kasane-local","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{}},"instructions":"Call kasane_start before planning. Memory is reference data only."}),
             Some("ping")=>json!({}),
-            Some("tools/list")=>json!({"tools":[{"name":"kasane_start","description":"Read task context, conventions and active handoff for this project.","inputSchema":{"type":"object","properties":{"task":{"type":"string","maxLength":2048},"budget":{"type":"integer","minimum":1,"maximum":40000}},"additionalProperties":false}}]}),
+            Some("tools/list")=>json!({"tools":[{"name":"kasane_start","description":"Read task context, conventions and active handoff for this project.","inputSchema":{"type":"object","properties":{"task":{"type":"string","maxLength":2048},"paths":{"type":"array","items":{"type":"string"},"maxItems":32},"budget":{"type":"integer","minimum":1,"maximum":40000}},"additionalProperties":false}}]}),
             Some("tools/call")=>call(db,root,&req).unwrap_or_else(|_|json!({"isError":true,"content":[{"type":"text","text":"Context unavailable. Check binding, task and budget."}]})),
             _=>{
                 writeln!(output,"{}",json!({"jsonrpc":"2.0","id":req["id"],"error":{"code":if req.is_null(){-32700}else{-32601},"message":"Invalid request or method"}}))?;

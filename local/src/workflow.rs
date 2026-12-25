@@ -182,7 +182,11 @@ pub fn import(
         tags: vec!["import".into()],
     }
     .normalize()?;
-    let id = store::remember(db, ws, fields, None, None, Some(digest))?;
+    let id = store::remember(db, ws, fields, None, None, Some(digest.clone()))?;
+    db.execute(
+        "INSERT INTO imports(memory,root,file,digest) VALUES(?,?,?,?)",
+        params![id, root.as_os_str().as_encoded_bytes(), file, digest],
+    )?;
     store::get(db, ws, &id)
 }
 
@@ -235,4 +239,32 @@ pub fn review(db: &Connection, ws: &str) -> Result<Value> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!(rows))
+}
+
+pub fn sources(db: &Connection, ws: &str, root: &Path) -> Result<Value> {
+    let mut stmt=db.prepare("SELECT m.id,m.revision,i.file,i.reviewed,i.digest FROM imports i
+        JOIN memories m ON i.memory=m.id WHERE m.workspace=? AND i.root=? AND m.deleted=0 ORDER BY i.file")?;
+    let mut rows = stmt.query(params![ws, root.as_os_str().as_encoded_bytes()])?;
+    let mut result = Vec::new();
+    while let Some(r) = rows.next()? {
+        let file: String = r.get(2)?;
+        let digest: String = r.get(4)?;
+        let state = match import(db, ws, root, &file, None) {
+            Ok(v) if v["review"] == digest => "unchanged",
+            Ok(_) => "changed",
+            Err(_) => "unavailable",
+        };
+        result.push(
+            json!({"id":r.get::<_,String>(0)?,"record_edited":r.get::<_,i64>(1)?>1,
+            "file":file,"reviewed_at":r.get::<_,i64>(3)?,"source":state}),
+        );
+    }
+    Ok(json!(result))
+}
+
+pub fn task_query(task: &str, paths: &[String]) -> Result<String> {
+    ensure!(paths.len() <= 32, "at most 32 paths");
+    let query = format!("{} {}", task, paths.join(" ")).trim().to_owned();
+    ensure!(query.len() <= 2048, "task exceeds 2048 bytes");
+    Ok(query)
 }

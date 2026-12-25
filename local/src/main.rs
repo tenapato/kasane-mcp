@@ -1,10 +1,12 @@
 //! Local-first Unix client. Only explicit sync commands use the network.
 mod agent;
 mod context;
+mod credentials;
 mod daemon;
 mod hooks;
 mod store;
 mod sync;
+mod trial;
 mod workflow;
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
@@ -22,6 +24,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(hide = true)]
+    ShadowPack,
     /// Serve context over a private Unix socket for this workspace.
     Daemon,
     /// SessionStart handler. Emits no notes on error.
@@ -91,9 +95,23 @@ enum Command {
         #[arg(long)]
         apply: Option<String>,
     },
+    /// Check approved source files for changes in this checkout.
+    Sources,
+    /// Record one observed session in the local evaluation.
+    Rate(trial::Record),
+    /// Print aggregate results of the voluntary local evaluation.
+    Trial,
     /// Preview or approve an expiring local handoff.
     Finish {
         note: String,
+        #[arg(long)]
+        evidence: Option<String>,
+        #[arg(long)]
+        next: Option<String>,
+        #[arg(long)]
+        blocker: Option<String>,
+        #[arg(long = "path")]
+        paths: Vec<String>,
         #[arg(long,default_value_t=24,value_parser=clap::value_parser!(u32).range(1..=168))]
         hours: u32,
         #[arg(long)]
@@ -157,6 +175,9 @@ enum Command {
 
 fn main() -> Result<()> {
     let mut command = Cli::parse().command;
+    if matches!(command, Command::ShadowPack) {
+        return context::shadow();
+    }
     if matches!(command, Command::Hook) {
         if hooks::startup().is_err() {
             eprintln!("Kasane startup context unavailable");
@@ -196,6 +217,8 @@ fn main() -> Result<()> {
     let behavior = match command {
         Command::Allow { .. }
         | Command::Archive { .. }
+        | Command::Rate(_)
+        | Command::Import { apply: Some(_), .. }
         | Command::Restore
         | Command::Repair
         | Command::Undo { .. }
@@ -219,7 +242,7 @@ fn main() -> Result<()> {
         store::check_access(&tx, &ws)?;
     }
     let output = match command {
-        Command::Hook => unreachable!(),
+        Command::Hook | Command::ShadowPack => unreachable!(),
         Command::Hooks {
             client,
             apply,
@@ -285,8 +308,15 @@ fn main() -> Result<()> {
             revision,
             expected_revision,
         } => workflow::undo(&tx, &ws, id, revision, expected_revision)?,
+        Command::Sources => workflow::sources(&tx, &ws, &root)?,
+        Command::Rate(record) => trial::record(&tx, &ws, record)?,
+        Command::Trial => trial::report(&tx, &ws)?,
         Command::Finish {
-            note,
+            mut note,
+            evidence,
+            next,
+            blocker,
+            paths,
             hours,
             approve,
         } => {
@@ -294,6 +324,18 @@ fn main() -> Result<()> {
                 !note.trim().is_empty() && note.len() <= 4096,
                 "expected handoff of 1–4096 bytes"
             );
+            for (label, value) in [
+                ("Files", (!paths.is_empty()).then(|| paths.join(", "))),
+                ("Evidence", evidence),
+                ("Blocker", blocker),
+                ("Next", next),
+            ] {
+                if let Some(value) = value {
+                    ensure!(!value.trim().is_empty(), "empty handoff field");
+                    note.push_str(&format!("\n{label}: {value}"));
+                }
+            }
+            ensure!(note.len() <= 4096, "handoff exceeds 4096 bytes");
             if approve {
                 tx.execute(
                     "INSERT OR REPLACE INTO handoffs VALUES(?,?,unixepoch()+?)",
@@ -361,7 +403,7 @@ fn main() -> Result<()> {
             budget,
             resident,
         } => {
-            let query = format!("{} {}", task, paths.join(" "));
+            let query = workflow::task_query(&task, &paths)?;
             let task = query.trim();
             let budget = if budget == 0 { 12000 } else { budget as usize };
             if resident {

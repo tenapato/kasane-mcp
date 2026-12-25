@@ -38,10 +38,10 @@ The default database is `~/.kasane-local/memory.sqlite3`. To run an isolated tri
 
 Use a trusted checkout and a separate local home for each OS account. Agents with access to your shell can read your local data. Never import credentials, customer records or complete transcripts.
 
-1. Run `import AGENTS.md` to preview one tracked file from the worktree root. Supported inputs are AGENTS.md, CLAUDE.md, README.md, Cargo.toml, package.json and go.mod. Read the entire preview. A basic text filter does not find every secret. Approve the exact contents with `import AGENTS.md --apply DIGEST`. An import is one verbatim entry. Changed files and duplicates need manual review.
-2. Run `integrations codex`, `integrations claude`, `integrations gemini` or `integrations cursor` to print a project-specific stdio MCP snippet. Merge it into the client configuration for that project only. Keep the binary at a stable path. The read-only `mcp` command (also `serve`) exposes `kasane_start`. The tool takes optional `task` and `budget` fields. It works without a daemon. `integrations markdown` prints a suggested instruction.
+1. Run `import AGENTS.md` to preview one tracked file from the worktree root. Supported inputs are AGENTS.md, CLAUDE.md, README.md, Cargo.toml, package.json and go.mod. Read the entire preview. A basic text filter does not find every secret. Approve the exact contents with `import AGENTS.md --apply DIGEST`. An import is one verbatim entry. Changed files and duplicates need manual review. Run `sources` in the original checkout to check new imports against the reviewed file digest. It reports edits to the note separately. Missing, ignored, unreadable or sensitive files show as unavailable. Source tracking is local and begins with schema 5.
+2. Run `integrations codex`, `integrations claude`, `integrations gemini` or `integrations cursor` to print a project-specific stdio MCP snippet. Merge it into the client configuration for that project only. Keep the binary at a stable path. The read-only `mcp` command (also `serve`) exposes `kasane_start`. The tool takes optional `task`, `paths` (up to 32 strings) and `budget` fields. Paths add search terms using the same rules as the CLI. It works without a daemon. `integrations markdown` prints a suggested instruction.
 3. Optional SessionStart delivery uses `hooks codex`, `hooks claude` or `hooks gemini`. Preview first. Add `--apply` to merge the entry into a project JSON file. If the file already exists, the command saves a backup in private local storage and prints the path. Protect and remove backups when no longer needed. Review and trust hooks in the client as needed. Use `--remove --apply` from the same binary path to remove the matching entry. Review resulting files before committing. Client formats follow the [Codex](https://developers.openai.com/codex/hooks/), [Claude Code](https://code.claude.com/docs/en/hooks) and [Gemini CLI](https://geminicli.com/docs/hooks/reference/) hook references. Cursor uses the MCP snippet only.
-4. Use `start --task 'deploy' --path deploy/proxy.conf` or `ask --task 'proxy'`. `finish 'Next step and test evidence' --hours 24` previews a local handoff. Add `--approve` to replace the current one. It expires from context after 1–168 hours. The stored row remains until replaced. Save durable corrections with `remember` after review.
+4. Use `start --task 'deploy' --path deploy/proxy.conf` or `ask --task 'proxy'`. `finish 'Next step and test evidence' --hours 24` previews a local handoff. Use `--path` for changed files, `--evidence` for checks run, `--blocker` and `--next` for remaining work. The complete handoff must fit 4096 UTF-8 bytes. Add `--approve` to replace the current one. It expires from context after 1–168 hours. The stored row remains until replaced. Save durable corrections with `remember` after review.
 5. Run `daemon` in the foreground for repeated requests over a private Unix socket. The MCP adapter checks for this automatically. `context --resident` tries IPC then falls back to SQLite. The daemon caches one exact request, checks SQLite data version before reuse and bypasses caching for workspaces with a handoff. Stop it with Ctrl-C. Keep the storage directory path short enough for a Unix socket.
 
 ## Maintenance
@@ -51,9 +51,22 @@ Use a trusted checkout and a separate local home for each OS account. Agents wit
 - `defaults PERSONAL_UUID` adds another local profile at lower priority. Run `defaults` alone to clear it. `allow SOURCE_UUID` permits explicit `lookup SOURCE_UUID 'query'`. Revoke with `allow SOURCE_UUID --remove`. Profile inheritance and lookup permissions are independent.
 - `restore < export.jsonl` copies live records as new IDs into the current workspace, using retry keys for repeated imports. It stages the input in a temporary file and reads up to 1 MiB per line. Both default JSONL and versioned JSONL from `export --format v1` can be restored. `export --format markdown` is for reading only. Bind a fresh workspace before testing restore. `repair` rebuilds the full local text index for every workspace in that database. These commands do not recover lost history, replica state or bindings.
 
+## Voluntary evaluation
+
+Use `rate` once per actual session. Pick a random session UUID and reuse it on retries. Supply the workspace-local note ID for `useful`, `stale` and `miss`. For `neutral` or `baseline` omit the citation. The baseline represents a task using repository instructions alone. If measured, include milliseconds to first useful action.
+
+```sh
+"$KASANE" rate --session SESSION_UUID --agent codex --outcome useful --cite NOTE_UUID --elapsed-ms 8300
+"$KASANE" trial
+```
+
+The trial report separates baseline sessions and groups counts and mean timings by agent and outcome. The local database stores the selected ID and current revision, agent, outcome, timestamp, session UUID and optional elapsed time. No task text is collected. Deleting a note clears the citation. Aggregate outcomes remain. This data stays on the device and is excluded from portable exports.
+
 ## Device sync preview
 
-The server must include migration 6 and serve the sync routes on its public web origin. Use a dedicated test account. Provide the agent bearer key through KASANE_MCP_TOKEN in the sync process only. It is never written to SQLite. Use the workspace UUID from the server.
+**Upgrade warning.** Before first use, stop all Kasane processes and back up the complete private home. This build migrates it to schema 5. Existing linked copies from schema 4 lack a trusted generation and require a fresh download. Follow [recovery instructions](../docs/preview.md#restore-and-upgrade). Standalone workspaces upgrade in place.
+
+The server must include migration 7 and serve the sync routes on its public web origin. Use a dedicated test account. Provide the agent bearer key through KASANE_MCP_TOKEN in the sync process only. It is never written to SQLite. Use the workspace UUID from the server.
 
 ```sh
 "$KASANE" sync --origin https://kasane.example.com --workspace REMOTE_UUID
@@ -62,11 +75,18 @@ The server must include migration 6 and serve the sync routes on its public web 
 "$KASANE" sync --watch
 ```
 
-An initial link with live records requires `--include-existing`. **Linking authorizes upload of all current and future workspace records on sync**, including imported and locally archived entries. For a download-only trial, start empty and use a read key. Local changes will fail to upload under that key. Once an upload requires settlement, later syncs need a write key before they can pull again. The account, origin and remote UUID are pinned. Use another local home for a different account. Watch polls every minute. Failed authentication or unresolved errors stop it. Retry transport failures with the same link. No system service is installed.
+An initial link with live records requires `--include-existing`. **Linking authorizes upload of all current and future workspace records on sync**, including imported and locally archived entries. For downloads only, use `sync --pull-only`, even with a write key. Under a read key an ordinary sync still pulls, then reports pending changes if upload is required. Neither path stages a new upload without permission. Existing receipts may confirm earlier writes. If an upload is uncertain, the device can pull unrelated changes until it encounters that same record. Use a write key for settlement before continuing. The account, origin and remote UUID are pinned. Use another local home for a different account. Watch polls every minute. Failed authentication or unresolved errors stop it. Retry transport failures with the same link. No system service is installed.
 
 Local IDs differ across devices. On conflict, sync stops and prints the affected ID and local revision. Export first. To accept the next server version for this conflict, use `sync --take-remote UUID --expected-revision N`. This can delete a local note if it was removed remotely. To keep both versions, first copy the local body into a new record.
 
-A rejected read (HTTP 401 or 403) blocks local access to replica contents. Status remains available. Sync again with a valid key for the pinned owner and workspace to restore access, even if the next step reports a conflict. An upload refusal leaves changes pending and permits local reads if the server confirms read access. A blocked personal profile is omitted from other projects with `personal_defaults_blocked` set. Changes to permission cannot reach offline devices until sync. Blocking does not erase SQLite files, backups or previous exports. Anyone with OS account access can still read them. Offline replicas are for a single owner, with no team access. Hand-offs, private defaults, history and lookup grants never sync.
+A rejected read blocks local access to replica contents. A subsequent authorized handshake restores local access before resolving conflicts. A blocked personal profile is omitted from other projects. `status` distinguishes the last authenticated contact, last completed download, last full sync, pending count, uncertain receipt, last observed write grant, conflict and reset status. Check `access_blocked` for effective access. The `blocked` flag refers specifically to authorization denial.
+
+### Device credentials and loss
+
+- Start with an environment key scoped to this workspace and device. After successful linking, `sync --save-key` saves the verified key to macOS Keychain or Linux Secret Service via `/usr/bin/secret-tool`. This is a sync operation. Use `--pull-only` to suppress uploads. Unset the environment key and run `sync --keychain` to select OS storage explicitly. Missing credentials fail closed. The storage entry is scoped to endpoint, account, generation and local workspace.
+- Stop polling before `sync --forget-key`. This only removes the credential on that device. Revoke the actual key on the server for lost devices and issue a new key to the replacement. Rebootstrap into an empty home. Rotate other keys if they were present on the device.
+- Optional `sync --lease-hours 24` requires a successful authenticated contact within 24 hours to keep reading the replica through the app. Set 1–720 hours, or 0 to disable (default). The setting persists. The client uses the local clock and blocks access on a backward jump beyond one minute before the recorded contact. Renew with sync. An offline client cannot learn about revocation until it reconnects.
+- This policy cannot protect against an OS user who can access the database, clock or exported files. Use device encryption and keep backups private. It does not erase replicas. It is intended only for a single owner.
 
 ## Verification
 
@@ -75,6 +95,8 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --release --locked
+python3 recovery.py
+python3 consistency.py
 python3 bench.py --sizes 100 10000 100000
 python3 bench.py --daemon --sizes 100 10000 100000
 ```

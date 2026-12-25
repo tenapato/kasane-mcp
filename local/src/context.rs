@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use unicode_general_category::get_general_category;
 
+#[derive(serde::Deserialize)]
 struct Entry {
     id: String,
     title: String,
@@ -153,6 +154,83 @@ pub fn read(db: &Connection, ws: &str, task: &str, budget: usize) -> Result<Valu
         "characters": out.characters, "truncated": out.truncated || more,
         "text": out.text, "degraded": false
     }))
+}
+
+// Compare the hosted policy on pre-ranked, synthetic inputs without opening
+// any workspace. Local retrieval has its own profile and handoff policy.
+#[derive(serde::Deserialize)]
+struct Fixture {
+    notes: Vec<Entry>,
+    profile: Vec<Entry>,
+    required: usize,
+    budget: usize,
+}
+fn pack_group(items: Vec<Entry>, budget: usize) -> Packed {
+    let mut out = Packed::default();
+    for item in items {
+        out.push(item, budget);
+        if out.truncated {
+            break;
+        }
+    }
+    out
+}
+pub fn shadow() -> Result<()> {
+    use std::io::{self, BufRead, Read, Write};
+    let mut input = io::stdin().lock();
+    let mut out = io::stdout().lock();
+    loop {
+        let mut line = String::new();
+        const MAX: u64 = 64 * 1024 * 1024;
+        let size = input.by_ref().take(MAX + 1).read_line(&mut line)?;
+        if size == 0 {
+            return Ok(());
+        }
+        ensure!(size <= MAX as usize, "fixture too large");
+        let Fixture {
+            mut notes,
+            profile,
+            required,
+            budget,
+        } = serde_json::from_str(&line)?;
+        ensure!(
+            budget <= 40000
+                && required <= profile.len()
+                && profile.len() <= 100
+                && notes.len() <= 51,
+            "invalid fixture"
+        );
+        let overflow = notes.len() > 50;
+        notes.truncate(50);
+        let length = |rows: &[Entry]| rows.iter().map(Entry::characters).sum::<usize>() + 2;
+        let mut reserve = if profile.is_empty() {
+            0
+        } else {
+            length(&profile).min(budget / 3)
+        };
+        if required > 0 {
+            reserve = budget.min(reserve.max(length(&profile[..required])))
+        }
+        let mut part = pack_group(notes, budget - reserve);
+        if part.truncated
+            && part.characters > 0
+            && !profile.is_empty()
+            && budget - part.characters >= 2
+        {
+            part.text.push_str("\n\n");
+            part.characters += 2;
+        }
+        let tail = pack_group(profile, budget - part.characters);
+        let matched = part.ids.clone();
+        part.ids.extend(tail.ids);
+        part.text.push_str(&tail.text);
+        writeln!(
+            out,
+            "{}",
+            json!({"text":part.text,"memory_ids":part.ids,"matched_ids":matched,
+          "characters":part.characters+tail.characters,"truncated":overflow||part.truncated||tail.truncated,"degraded":false})
+        )?;
+    }
 }
 
 #[cfg(test)]

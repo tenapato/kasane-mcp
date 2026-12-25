@@ -123,7 +123,7 @@ pub fn resolve(db: &Connection, root: &Path, init: Option<Option<String>>) -> Re
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     match version {
         0 if init.is_some() => db.execute_batch(include_str!("schema.sql"))?,
-        1..=4 => {}
+        1..=5 => {}
         _ => bail!("unsupported local schema version {version}"),
     }
     if version < 2 {
@@ -134,6 +134,9 @@ pub fn resolve(db: &Connection, root: &Path, init: Option<Option<String>>) -> Re
     }
     if version < 4 {
         db.execute_batch(include_str!("v4.sql"))?;
+    }
+    if version < 5 {
+        db.execute_batch(include_str!("v5.sql"))?;
     }
     let identity = git_identity(root)?;
     let path = root.as_os_str().as_encoded_bytes();
@@ -358,7 +361,9 @@ pub fn export(db: &Connection, ws: &str, format: &str) -> Result<()> {
 
 pub fn blocked(db: &Connection, ws: &str) -> Result<bool> {
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM links WHERE workspace=? AND blocked=1)",
+        "SELECT EXISTS(SELECT 1 FROM links WHERE workspace=? AND
+          (blocked=1 OR needs_reset=1 OR generation IS NULL OR (lease_hours>0 AND (last_contact IS NULL OR last_contact>unixepoch()+60
+            OR last_contact+lease_hours*3600<=unixepoch()))))",
         [ws],
         |r| r.get(0),
     )?)
@@ -367,7 +372,7 @@ pub fn blocked(db: &Connection, ws: &str) -> Result<bool> {
 pub fn check_access(db: &Connection, ws: &str) -> Result<()> {
     ensure!(
         !blocked(db, ws)?,
-        "replica blocked after authorization failure; reconnect with an authorized key"
+        "replica blocked; check status for reset, authorization or lease expiry"
     );
     Ok(())
 }

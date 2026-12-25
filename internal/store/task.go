@@ -6,11 +6,12 @@ import (
 	"time"
 )
 
+// Task includes a possible 51st note to signal overflow to the packer.
 func (s *Store) Task(ctx context.Context, ws, task string) (notes, profile []core.Memory, err error) {
 	rows, e := s.DB.Query(ctx, `WITH selected AS (
  (SELECT `+memCols+`,ts_rank(search_vector,websearch_to_tsquery('simple',$2)) AS score
  FROM memories WHERE workspace_id=$1 AND NOT deleted AND kind='memory' AND $2<>'' AND search_vector @@ websearch_to_tsquery('simple',$2)
- ORDER BY score DESC,updated_at DESC,id LIMIT 50)
+ ORDER BY score DESC,updated_at DESC,id LIMIT 51)
  UNION ALL SELECT `+memCols+`,0 FROM memories WHERE workspace_id=$1 AND NOT deleted AND kind<>'memory'
  ) SELECT * FROM selected ORDER BY score DESC,kind,title,id`, ws, task)
 	if e != nil {

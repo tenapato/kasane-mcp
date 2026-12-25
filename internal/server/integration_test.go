@@ -210,6 +210,13 @@ func TestOwnerAndMCPFlows(t *testing.T) {
 	if status, out := request("POST", "/api/v1/agent/start", map[string]any{"task": "deploy"}, readKey["token"].(string), false); status != 200 || !strings.Contains(fmt.Sprint(out["text"]), "We build APIs") {
 		t.Fatal(status, out)
 	}
+	previewURL := "/api/v1/workspaces/" + wid + "/preview"
+	if code, _ := request("POST", previewURL, map[string]any{"task": "deploy"}, "", false); code != 403 {
+		t.Fatal("preview CSRF", code)
+	}
+	if code, res := request("POST", previewURL, map[string]any{"task": "deploy"}, "", true); code != 200 || !strings.Contains(fmt.Sprint(res["text"]), "We build APIs") {
+		t.Fatal(code, res)
+	}
 	if status, out := request("GET", "/api/v1/workspaces/"+wid+"/quality", nil, "", false); status != 200 || out["calls"] != float64(1) {
 		t.Fatal(status, out)
 	}

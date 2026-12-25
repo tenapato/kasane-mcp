@@ -27,20 +27,25 @@ type Event struct {
 
 // Changes reads a single snapshot. A later update moves the change forward in
 // cursor order. Tombstones never expire, so cursor zero is also the bootstrap.
-func (s *Store) Changes(ctx context.Context, ws string, after int64) ([]Event, error) {
+func (s *Store) Changes(ctx context.Context, ws, generation string, after int64) ([]Event, error) {
 	if after < 0 {
 		return nil, core.ErrInvalid
 	}
+	tx, e := s.beginSync(ctx, generation)
+	if e != nil {
+		return nil, e
+	}
+	defer tx.Rollback(ctx)
 	if after > 0 {
 		var ahead bool
-		if err := s.DB.QueryRow(ctx, "SELECT change_no < $2 FROM workspaces WHERE id=$1", ws, after).Scan(&ahead); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT change_no < $2 FROM workspaces WHERE id=$1", ws, after).Scan(&ahead); err != nil {
 			return nil, mapErr(err)
 		}
 		if ahead {
 			return nil, core.ErrConflict
 		}
 	}
-	rows, e := s.DB.Query(ctx, `SELECT c.memory::text,c.cursor_no,c.revision,c.removed,
+	rows, e := tx.Query(ctx, `SELECT c.memory::text,c.cursor_no,c.revision,c.removed,
  CASE WHEN NOT c.removed THEN jsonb_build_object('title',m.title,'kind',m.kind,'content',m.content,'source',m.source,'tags',m.tags,'id',m.id,'workspace_id',m.workspace_id,'revision',m.revision,'created_at',m.created_at,'updated_at',m.updated_at) END
  FROM replica_changes c LEFT JOIN memories m ON m.workspace_id=c.workspace AND m.id=c.memory AND NOT m.deleted AND c.revision=m.revision
  WHERE c.workspace=$1 AND c.cursor_no>$2 ORDER BY c.cursor_no LIMIT 16`, ws, after)
@@ -73,12 +78,15 @@ func (s *Store) Changes(ctx context.Context, ws string, after int64) ([]Event, e
 	}
 	rows.Close()
 	if after == 0 || len(events) == 0 {
-		_, e = s.DB.Exec(ctx, `UPDATE workspaces SET last_pull=now() WHERE id=$1 AND (last_pull IS NULL OR last_pull<now()-interval '1 minute')`, ws)
+		_, e = tx.Exec(ctx, `UPDATE workspaces SET last_pull=now() WHERE id=$1 AND (last_pull IS NULL OR last_pull<now()-interval '1 minute')`, ws)
 	}
-	return events, e
+	if e != nil {
+		return nil, e
+	}
+	return events, tx.Commit(ctx)
 }
 
-func (s *Store) Push(ctx context.Context, ws string, in Mutation) (int64, error) {
+func (s *Store) Push(ctx context.Context, ws, generation string, in Mutation) (int64, error) {
 	if !core.ValidID(in.Operation) || !core.ValidID(in.ID) || in.Base < 0 || in.Delete != (in.Fields == nil) || in.Delete && in.Base == 0 {
 		return 0, core.ErrInvalid
 	}
@@ -92,7 +100,7 @@ func (s *Store) Push(ctx context.Context, ws string, in Mutation) (int64, error)
 	}
 	data, _ := json.Marshal(in)
 	digest := sha256.Sum256(data)
-	tx, e := s.DB.Begin(ctx)
+	tx, e := s.beginSync(ctx, generation)
 	if e != nil {
 		return 0, e
 	}
@@ -152,11 +160,11 @@ func (s *Store) Push(ctx context.Context, ws string, in Mutation) (int64, error)
 // a zero-revision receipt. The empty digest can never match a Push digest.
 // Both paths lock the workspace first, so even a delayed create cannot revive
 // a note after a client has discarded a cancelled send.
-func (s *Store) Settle(ctx context.Context, ws, op string) (int64, error) {
+func (s *Store) Settle(ctx context.Context, ws, generation, op string) (int64, error) {
 	if !core.ValidID(op) {
 		return 0, core.ErrInvalid
 	}
-	tx, e := s.DB.Begin(ctx)
+	tx, e := s.beginSync(ctx, generation)
 	if e != nil {
 		return 0, e
 	}

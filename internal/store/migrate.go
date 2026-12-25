@@ -100,5 +100,13 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return e
 		}
 	}
+	if version == nil || *version < 7 {
+		if _, e = tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS sync_generation (
+          singleton boolean PRIMARY KEY CHECK(singleton),generation uuid NOT NULL);
+          INSERT INTO sync_generation VALUES(true,gen_random_uuid()) ON CONFLICT DO NOTHING;
+          INSERT INTO schema_version VALUES(7)`); e != nil {
+			return e
+		}
+	}
 	return tx.Commit(ctx)
 }

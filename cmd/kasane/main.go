@@ -68,8 +68,11 @@ func run() error {
 		}
 		return nil
 	}
-	if cmd != "serve" && cmd != "migrate" && cmd != "bootstrap" && cmd != "reindex" {
-		return fmt.Errorf("usage: kasane [serve|migrate|bootstrap --username NAME|reindex --workspace UUID|healthcheck]")
+	if cmd != "serve" && cmd != "migrate" && cmd != "bootstrap" && cmd != "reindex" && cmd != "rotate-sync-generation" {
+		return fmt.Errorf("usage: kasane [serve|migrate|bootstrap --username NAME|reindex --workspace UUID|rotate-sync-generation --after-restore|healthcheck]")
+	}
+	if cmd == "rotate-sync-generation" && (len(args) != 1 || args[0] != "--after-restore") {
+		return fmt.Errorf("offline restore only: rotate-sync-generation --after-restore")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -88,6 +91,12 @@ func run() error {
 		return fmt.Errorf("database migration failed: %w", e)
 	}
 	switch cmd {
+	case "rotate-sync-generation":
+		if e = s.RotateGeneration(ctx); e != nil {
+			return e
+		}
+		fmt.Println("Generation rotated. Rebootstrap devices in new local homes.")
+		return nil
 	case "migrate":
 		fmt.Println("Database schema ready.")
 		return nil

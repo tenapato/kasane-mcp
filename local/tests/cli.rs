@@ -562,6 +562,11 @@ fn import_requires_exact_approval_and_rejects_symlinks() {
     fs::write(root.join("AGENTS.md"), "Keep private records isolated").unwrap();
     f.ok("api", &apply);
     f.fails("api", &apply, "duplicate");
+    assert_eq!(f.ok("api", &["sources"])[0]["source"], "unchanged");
+    fs::write(root.join("AGENTS.md"), "updated").unwrap();
+    assert_eq!(f.ok("api", &["sources"])[0]["source"], "changed");
+    fs::write(root.join("AGENTS.md"), "secret value").unwrap();
+    assert_eq!(f.ok("api", &["sources"])[0]["source"], "unavailable");
     symlink(root.join("AGENTS.md"), root.join("CLAUDE.md")).unwrap();
     f.fails("api", &["import", "CLAUDE.md"], "regular file");
 }
@@ -638,4 +643,161 @@ fn blocked_defaults_do_not_hide_authorized_project_context() {
     assert_eq!(brief["personal_defaults_blocked"], true);
     let text = brief["text"].as_str().unwrap();
     assert!(text.contains("project") && !text.contains("private"));
+}
+
+#[test]
+fn record_real_sessions_without_prompts_and_keep_citations_scoped() {
+    let f = Fixture::new();
+    f.ok("api", &["init"]);
+    f.ok("web", &["init"]);
+    let note = f.ok("api", &["remember", "--title", "Proxy", "route headers"]);
+    let id = note["id"].as_str().unwrap();
+    let session = uuid::Uuid::new_v4().to_string();
+    let args = [
+        "rate",
+        "--agent",
+        "claude",
+        "--session",
+        &session,
+        "--outcome",
+        "useful",
+        "--cite",
+        id,
+        "--elapsed-ms",
+        "405",
+    ];
+    assert!(!f.cmd("web", &args).output().unwrap().status.success());
+    f.ok("api", &args);
+    f.ok("api", &args);
+    let mut changed = args;
+    changed[2] = "gemini";
+    f.fails("api", &changed, "already recorded");
+    f.ok(
+        "api",
+        &[
+            "rate",
+            "--agent",
+            "codex",
+            "--session",
+            &uuid::Uuid::new_v4().to_string(),
+            "--outcome",
+            "baseline",
+        ],
+    );
+    let report = f.ok("api", &["trial"]);
+    assert_eq!(report["sessions"], 1);
+    assert_eq!(report["useful"], 1);
+    assert_eq!(report["groups"][0]["mean_elapsed_ms"], 405.0);
+    assert!(!report.to_string().contains(id));
+    assert_eq!(f.ok("web", &["trial"])["sessions"], 0);
+    f.ok("api", &["forget", id, "--expected-revision", "1"]);
+    let db = rusqlite::Connection::open(f.db()).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(citation) FROM trial", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn handoff_evidence_and_paths_match_stdio_and_cli() {
+    let f = Fixture::new();
+    f.ok("api", &["init"]);
+    f.ok("api", &["remember", "--title", "Ingress", "proxy"]);
+    f.ok(
+        "api",
+        &[
+            "finish",
+            "Check rollout",
+            "--evidence",
+            "tests passed",
+            "--blocker",
+            "pending",
+            "--next",
+            "deploy",
+            "--path",
+            "a.rs",
+            "--approve",
+        ],
+    );
+    let cli = f.ok("api", &["start", "--path", "src/proxy.rs"]);
+    let frames = input(
+        &f,
+        &["mcp"],
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"kasane_start\",\"arguments\":{\"paths\":[\"src/proxy.rs\"]}}}\n",
+    );
+    assert_eq!(cli, frames[0]["result"]["structuredContent"]);
+    for word in ["Ingress", "tests passed", "pending", "deploy", "a.rs"] {
+        assert!(cli["text"].as_str().unwrap().contains(word));
+    }
+}
+
+#[test]
+fn legacy_links_require_fresh_bootstrap_and_retain_drafts() {
+    let f = Fixture::new();
+    let ws = f.ok("api", &["init"]);
+    f.ok("api", &["remember", "--title", "Draft", "preserve"]);
+    let db = rusqlite::Connection::open(f.db()).unwrap();
+    db.execute("INSERT INTO links(workspace,origin,owner,remote) VALUES(?,'https://example.org','owner','remote')",[ws["workspace_id"].as_str().unwrap()]).unwrap();
+    f.fails("api", &["sync"], "legacy sync link");
+    f.fails("api", &["export"], "replica blocked");
+    assert_eq!(f.ok("api", &["status"])["sync"]["needs_reset"], true);
+    assert_eq!(
+        db.query_row("SELECT content FROM memories", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "preserve"
+    );
+}
+
+#[test]
+fn sqlite_full_rolls_back_authored_record_and_search_index() {
+    let f = Fixture::new();
+    let ws = f.ok("api", &["init"]);
+    let old = f.ok("api", &["remember", "--title", "Safe", "intact"]);
+    let db = rusqlite::Connection::open(f.db()).unwrap();
+    let pages: i64 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+    db.pragma_update(None, "max_page_count", pages).unwrap();
+    let e = db
+        .execute(
+            "UPDATE memories SET content=?,revision=revision+1 WHERE workspace=?",
+            rusqlite::params![
+                "replacement ".repeat(5000),
+                ws["workspace_id"].as_str().unwrap()
+            ],
+        )
+        .unwrap_err();
+    assert_eq!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DiskFull));
+    drop(db);
+    assert_eq!(f.ok("api", &["get", old["id"].as_str().unwrap()]), old);
+    assert_eq!(
+        f.ok("api", &["start", "--task", "intact"])["matched_ids"],
+        json!([old["id"]])
+    );
+    assert_eq!(
+        f.ok("api", &["start", "--task", "replacement"])["matched_ids"],
+        json!([])
+    );
+}
+
+#[test]
+fn offline_expiry_and_clock_rollback_preserve_drafts() {
+    let f = Fixture::new();
+    let ws = f.ok("api", &["init"]);
+    let ws = ws["workspace_id"].as_str().unwrap();
+    f.ok("api", &["remember", "--title", "Draft", "preserved"]);
+    let db = rusqlite::Connection::open(f.db()).unwrap();
+    db.execute("INSERT INTO links(workspace,origin,owner,remote,lease_hours,last_contact,generation) VALUES(?,'https://example.org','owner','remote',1,unixepoch(),'test')",[ws]).unwrap();
+    assert_eq!(f.ok("api", &["export"])["content"], "preserved");
+    for offset in [-3601, 3601] {
+        db.execute("UPDATE links SET last_contact=unixepoch()+?", [offset])
+            .unwrap();
+        assert_eq!(f.ok("api", &["status"])["sync"]["access_blocked"], true);
+        f.fails("api", &["export"], "replica blocked");
+        f.fails("api", &["start", "--task", "Draft"], "replica blocked");
+    }
+    db.execute("UPDATE links SET last_contact=unixepoch()", [])
+        .unwrap();
+    assert_eq!(f.ok("api", &["export"])["content"], "preserved");
 }

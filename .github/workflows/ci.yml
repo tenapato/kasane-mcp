@@ -48,6 +48,8 @@ jobs:
       - run: cargo +stable test --locked
       - run: cargo +stable build --release --locked
       - run: python3 bench.py --runs 5 --sizes 100
+      - run: python3 recovery.py
+      - run: python3 consistency.py
 
       - run: python3 bench.py --runs 5 --sizes 100 --daemon
       - name: Package native CLI
