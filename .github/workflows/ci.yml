@@ -30,3 +30,16 @@ jobs:
           KASANE_TEST_DATABASE_URL: postgres://kasane:kasane-ci@localhost:5432/kasane?sslmode=disable
           KASANE_TEST_QDRANT_URL: http://localhost:6333
       - run: go vet ./...
+  local:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: local
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable fmt --check
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --release --locked
+      - run: python3 bench.py --runs 5 --sizes 100

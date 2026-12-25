@@ -2,6 +2,8 @@
 
 Kasane is a self-hosted memory service for AI agents. PostgreSQL is the source of truth. Qdrant provides sparse keyword search, with indexing handled in the background. The Go binary exposes the HTTP API and remote MCP endpoint. A separately distributed private web UI can be served by setting `WEB_DIR`.
 
+For standalone offline use, try the [Rust CLI preview](local/README.md). Its data stays separate from the hosted service. See the [local-first implementation plan](docs/local-first.md) for integration milestones and performance criteria.
+
 ## Quick start
 
 Install Docker Compose (`curl` and `jq` are also used by the API provisioning example), then create a local environment file:
