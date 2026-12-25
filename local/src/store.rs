@@ -123,8 +123,17 @@ pub fn resolve(db: &Connection, root: &Path, init: Option<Option<String>>) -> Re
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     match version {
         0 if init.is_some() => db.execute_batch(include_str!("schema.sql"))?,
-        1 => {}
+        1..=4 => {}
         _ => bail!("unsupported local schema version {version}"),
+    }
+    if version < 2 {
+        db.execute_batch(include_str!("v2.sql"))?;
+    }
+    if version < 3 {
+        db.execute_batch(include_str!("v3.sql"))?;
+    }
+    if version < 4 {
+        db.execute_batch(include_str!("v4.sql"))?;
     }
     let identity = git_identity(root)?;
     let path = root.as_os_str().as_encoded_bytes();
@@ -173,6 +182,7 @@ pub fn resolve(db: &Connection, root: &Path, init: Option<Option<String>>) -> Re
     Ok(ws)
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
 pub struct Fields {
     pub kind: String,
     pub title: String,
@@ -325,12 +335,39 @@ pub fn get(db: &Connection, ws: &str, id: &str) -> Result<Value> {
     let mut rows = statement.query([ws, id])?;
     record(rows.next()?.context("memory not found")?)
 }
-pub fn export(db: &Connection, ws: &str) -> Result<()> {
+pub fn export(db: &Connection, ws: &str, format: &str) -> Result<()> {
     let mut statement = db.prepare(&format!("{LIVE} ORDER BY id"))?;
     let mut rows = statement.query([ws])?;
     let mut out = io::stdout().lock();
     while let Some(row) = rows.next()? {
-        writeln!(out, "{}", record(row)?)?;
+        let m = record(row)?;
+        match format {
+            "markdown" => writeln!(
+                out,
+                "## {}\n\n{}\n\nSource: {}\n",
+                m["title"].as_str().unwrap(),
+                m["content"].as_str().unwrap(),
+                m["source"].as_str().unwrap()
+            )?,
+            "v1" => writeln!(out, "{}", json!({"version":1,"memory":m}))?,
+            _ => writeln!(out, "{m}")?,
+        }
     }
+    Ok(())
+}
+
+pub fn blocked(db: &Connection, ws: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM links WHERE workspace=? AND blocked=1)",
+        [ws],
+        |r| r.get(0),
+    )?)
+}
+
+pub fn check_access(db: &Connection, ws: &str) -> Result<()> {
+    ensure!(
+        !blocked(db, ws)?,
+        "replica blocked after authorization failure; reconnect with an authorized key"
+    );
     Ok(())
 }

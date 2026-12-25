@@ -1,0 +1,2 @@
+ALTER TABLE links ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0;
+PRAGMA user_version=4;

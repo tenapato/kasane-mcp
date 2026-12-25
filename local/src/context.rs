@@ -73,11 +73,12 @@ impl Packed {
 }
 
 pub fn read(db: &Connection, ws: &str, task: &str, budget: usize) -> Result<Value> {
+    crate::store::check_access(db, ws)?;
     ensure!(task.len() <= 2048, "task exceeds 2048 bytes");
     let query = expression(task);
     let mut profile_stmt = db.prepare(
         "SELECT id,title,source,content FROM memories
-        WHERE workspace=? AND deleted=0 AND kind IN ('stack','practice') ORDER BY kind,title,id",
+        WHERE workspace=? AND deleted=0 AND id NOT IN (SELECT memory FROM archived) AND kind IN ('stack','practice') ORDER BY kind,title,id",
     )?;
     let profile = profile_stmt.query_map([ws], entry)?;
     let mut out = Packed::default();
@@ -86,7 +87,7 @@ pub fn read(db: &Connection, ws: &str, task: &str, budget: usize) -> Result<Valu
         let mut stmt = db.prepare(
             "SELECT m.id,m.title,m.source,m.content FROM search
              JOIN memories m ON m.rowid=search.rowid
-             WHERE search MATCH ? AND m.workspace=? AND m.deleted=0
+             WHERE search MATCH ? AND m.workspace=? AND m.deleted=0 AND m.id NOT IN (SELECT memory FROM archived)
              ORDER BY rank, m.id LIMIT 51",
         )?;
         matches = stmt

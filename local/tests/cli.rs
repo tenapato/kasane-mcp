@@ -416,3 +416,226 @@ fn combining_marks_do_not_split_search_terms() {
         assert_eq!(result["matched_ids"], json!([a["id"]]));
     }
 }
+
+fn input(f: &Fixture, args: &[&str], body: &str) -> Vec<Value> {
+    let mut c = f
+        .cmd("api", args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    let out = c.wait_with_output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+fn handoff_mcp_hooks_and_expiry() {
+    let f = Fixture::new();
+    f.ok("api", &["init"]);
+    let repo = f.0.path().join("api");
+    let settings = repo.join(".codex/hooks.json");
+    f.ok("api", &["hooks", "codex"]);
+    assert!(!settings.exists());
+    fs::create_dir(repo.join(".codex")).unwrap();
+    fs::write(
+        &settings,
+        r#"{"custom":1,"hooks":{"SessionStart":[{"hooks":[]}]}}"#,
+    )
+    .unwrap();
+    f.ok("api", &["hooks", "codex", "--apply"]);
+    assert_eq!(
+        f.ok("api", &["hooks", "codex", "--apply"])["changed"],
+        false
+    );
+    f.ok("api", &["hooks", "codex", "--apply", "--remove"]);
+    let config: Value = serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
+    assert_eq!(
+        config,
+        json!({"custom":1,"hooks":{"SessionStart":[{"hooks":[]}]}})
+    );
+    f.ok("api", &["finish", "next deploy"]);
+    assert_eq!(f.ok("api", &["start"])["text"], "");
+    f.ok("api", &["finish", "next deploy", "--approve"]);
+    let data = input(&f, &["hook"], &json!({"cwd":repo}).to_string());
+    assert!(
+        data[0]["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("next deploy")
+    );
+    let requests = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kasane_start","arguments":{}}}
+"#;
+    let result = input(&f, &["mcp"], requests);
+    assert_eq!(result.len(), 3);
+    assert_eq!(result[1]["result"]["tools"][0]["name"], "kasane_start");
+    assert!(
+        result[2]["result"]["structuredContent"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("next deploy")
+    );
+    rusqlite::Connection::open(f.db())
+        .unwrap()
+        .execute_batch("UPDATE handoffs SET expires=0")
+        .unwrap();
+    assert_eq!(f.ok("api", &["ask"])["text"], "");
+}
+
+#[test]
+fn migration_history_undo_repair_restore() {
+    let f = Fixture::new();
+    let dir = f.db().parent().unwrap().to_owned();
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let db = rusqlite::Connection::open(f.db()).unwrap();
+    fs::set_permissions(f.db(), fs::Permissions::from_mode(0o600)).unwrap();
+    db.execute_batch(include_str!("../src/schema.sql")).unwrap();
+    f.ok("api", &["init"]);
+    let entry = f.ok("api", &["remember", "--title", "a", "old"]);
+    let id = entry["id"].as_str().unwrap();
+    f.ok(
+        "api",
+        &[
+            "remember",
+            "--id",
+            id,
+            "--expected-revision",
+            "1",
+            "--title",
+            "b",
+            "new",
+        ],
+    );
+    assert_eq!(f.ok("api", &["history", id])[0]["content"], "old");
+    assert_eq!(
+        f.ok("api", &["undo", id, "1", "--expected-revision", "2"])["revision"],
+        3
+    );
+    db.execute_batch("DELETE FROM search").unwrap();
+    f.ok("api", &["repair"]);
+    assert_eq!(
+        f.ok("api", &["context", "--task", "old"])["memory_ids"],
+        json!([id])
+    );
+    f.ok("api", &["forget", id, "--expected-revision", "3"]);
+    assert_eq!(f.ok("api", &["history", id]), json!([]));
+    for _ in 0..2 {
+        input(&f, &["restore"], &entry.to_string());
+    }
+    assert_eq!(f.ok("api", &["status"])["memory_count"], 1);
+}
+
+#[test]
+fn import_requires_exact_approval_and_rejects_symlinks() {
+    let f = Fixture::new();
+    let root = f.0.path().join("api");
+    for args in [vec!["init", "-q"], vec!["add", "AGENTS.md"]] {
+        fs::write(root.join("AGENTS.md"), "Keep private records isolated").unwrap();
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    f.ok("api", &["init"]);
+    let draft = f.ok("api", &["import", "AGENTS.md"]);
+    let apply = [
+        "import",
+        "AGENTS.md",
+        "--apply",
+        draft["review"].as_str().unwrap(),
+    ];
+    fs::write(root.join("AGENTS.md"), "Changed").unwrap();
+    f.fails("api", &apply, "preview changed");
+    fs::write(root.join("AGENTS.md"), "Keep private records isolated").unwrap();
+    f.ok("api", &apply);
+    f.fails("api", &apply, "duplicate");
+    symlink(root.join("AGENTS.md"), root.join("CLAUDE.md")).unwrap();
+    f.fails("api", &["import", "CLAUDE.md"], "regular file");
+}
+
+#[test]
+fn sharing_and_archive_are_explicit() {
+    let f = Fixture::new();
+    let w = f.ok("api", &["init"]);
+    let ws = w["workspace_id"].as_str().unwrap();
+    let practice = f.ok(
+        "api",
+        &[
+            "remember",
+            "--title",
+            "Rule",
+            "--kind",
+            "practice",
+            "Respect boundaries",
+        ],
+    );
+    let id = practice["id"].as_str().unwrap();
+    f.ok("web", &["init"]);
+    f.fails("web", &["lookup", ws, "Rule"], "allowlist");
+    f.ok("web", &["allow", ws]);
+    assert_eq!(
+        f.ok("web", &["lookup", ws, "Rule"])["memory_ids"],
+        json!([id])
+    );
+    assert_eq!(f.ok("web", &["start"])["text"], "");
+    f.ok("web", &["defaults", ws]);
+    assert_eq!(f.ok("web", &["start"])["personal_ids"], json!([id]));
+    f.ok("api", &["archive", id, "--expected-revision", "1"]);
+    assert_eq!(f.ok("web", &["start"])["text"], "");
+    assert_eq!(f.ok("api", &["review"])[0]["archived"], true);
+    f.ok(
+        "api",
+        &["archive", id, "--expected-revision", "1", "--restore"],
+    );
+    f.ok("web", &["allow", ws, "--remove"]);
+    f.fails("web", &["lookup", ws, "Rule"], "allowlist");
+}
+
+#[test]
+fn blocked_defaults_do_not_hide_authorized_project_context() {
+    let f = Fixture::new();
+    let personal = f.ok("api", &["init"]);
+    let id = personal["workspace_id"].as_str().unwrap();
+    f.ok(
+        "api",
+        &[
+            "remember", "--kind", "practice", "--title", "Personal", "private",
+        ],
+    );
+    f.ok("web", &["init"]);
+    f.ok(
+        "web",
+        &[
+            "remember", "--kind", "practice", "--title", "Web", "project",
+        ],
+    );
+    f.ok("web", &["defaults", id]);
+    f.ok("web", &["allow", id]);
+    assert!(
+        f.ok("web", &["start"])["text"]
+            .as_str()
+            .unwrap()
+            .contains("private")
+    );
+    rusqlite::Connection::open(f.db()).unwrap().execute(
+        "INSERT INTO links(workspace,origin,owner,remote,blocked) VALUES(?,'https://example.org','alice','remote',1)", [id]
+    ).unwrap();
+    f.fails("web", &["lookup", id, "private"], "replica blocked");
+    let brief = f.ok("web", &["start"]);
+    assert_eq!(brief["personal_defaults_blocked"], true);
+    let text = brief["text"].as_str().unwrap();
+    assert!(text.contains("project") && !text.contains("private"));
+}

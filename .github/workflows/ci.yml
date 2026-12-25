@@ -25,13 +25,18 @@ jobs:
         with:
           go-version: '1.27.1'
           cache: true
+      - run: cargo build --locked --release --manifest-path local/Cargo.toml
       - run: go test ./...
         env:
+          KASANE_TEST_LOCAL_BIN: ${{ github.workspace }}/local/target/release/kasane-local
           KASANE_TEST_DATABASE_URL: postgres://kasane:kasane-ci@localhost:5432/kasane?sslmode=disable
           KASANE_TEST_QDRANT_URL: http://localhost:6333
       - run: go vet ./...
   local:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: local
@@ -43,3 +48,13 @@ jobs:
       - run: cargo +stable test --locked
       - run: cargo +stable build --release --locked
       - run: python3 bench.py --runs 5 --sizes 100
+
+      - run: python3 bench.py --runs 5 --sizes 100 --daemon
+      - name: Package native CLI
+        run: sh package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kasane-local-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            local/target/release/kasane-local.tar.gz
+            local/target/release/kasane-local.sha256

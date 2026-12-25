@@ -129,3 +129,30 @@ func TestQdrantUnreachableIsClassified(t *testing.T) {
 		t.Fatal("network failure is not an HTTP error")
 	}
 }
+
+type pendingRepo struct{ repoFake }
+
+func (pendingRepo) Pending(context.Context, string, core.SearchInput) (core.SearchResult, error) {
+	return core.SearchResult{Memories: []core.Memory{{ID: "moved", Revision: 2}, {ID: "new", Revision: 1}}, Total: 2}, nil
+}
+func (pendingRepo) Rehydrate(_ context.Context, _ string, hits []core.Hit) (out []core.Memory, err error) {
+	for _, h := range hits {
+		if h.ID != "moved" {
+			out = append(out, core.Memory{ID: h.ID})
+		}
+	}
+	return
+}
+
+type liveIndex struct{}
+
+func (liveIndex) Search(context.Context, string, core.SearchInput) ([]core.Hit, error) {
+	return []core.Hit{{ID: "new", Revision: 1}, {ID: "ranked", Revision: 1}}, nil
+}
+func TestMergePendingWithIndex(t *testing.T) {
+	s := Service{Repo: &pendingRepo{}, Index: liveIndex{}}
+	out, e := s.Search(context.Background(), "w", core.SearchInput{Query: "migration", Limit: 2})
+	if e != nil || len(out.Memories) != 2 || out.Memories[0].ID != "new" || out.Memories[1].ID != "ranked" {
+		t.Fatal(out, e)
+	}
+}

@@ -1,5 +1,7 @@
 # Kasane local-first implementation plan
 
+See the [preview report](preview.md) for delivered features, measured performance, known gaps and recovery instructions. This document describes the target.
+
 ## What should get easier
 
 A developer fixes an incident in a backend, then opens a related frontend with another agent a week later. Before the first edit the second agent sees the deploy order, the reason for it and the source of the fix. The developer can see why that note appeared, correct it, or remove it. Unrelated repositories see none of it. Local work continues during an outage.
