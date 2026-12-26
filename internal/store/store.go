@@ -358,6 +358,9 @@ func (s *Store) Forget(ctx context.Context, ws, id string) error {
 		return e
 	}
 	defer tx.Rollback(ctx)
+	if _, e = tx.Exec(ctx, "SELECT id FROM workspaces WHERE id=$1 FOR UPDATE", ws); e != nil {
+		return e
+	}
 	var rev int64
 	e = tx.QueryRow(ctx, `UPDATE memories SET title='',content='',tags='{}',source='',deleted=true,revision=revision+1,indexed_revision=0,updated_at=now() WHERE workspace_id=$1::uuid AND id=$2::uuid AND deleted=false RETURNING revision`, ws, id).Scan(&rev)
 	if errors.Is(e, pgx.ErrNoRows) {
@@ -423,26 +426,38 @@ func (s *Store) listWhere(ctx context.Context, in core.SearchInput, args []any, 
 	}
 	return out, rows.Err()
 }
+func (s *Store) Pending(ctx context.Context, ws string, in core.SearchInput) (core.SearchResult, error) {
+	return s.listWhere(ctx, in, []any{ws}, []string{"workspace_id=$1::uuid", "deleted=false", "indexed_revision<>revision"})
+}
+
 func (s *Store) Rehydrate(ctx context.Context, ws string, hits []core.Hit) ([]core.Memory, error) {
-	out := make([]core.Memory, 0, len(hits))
+	ids := make([]string, 0, len(hits))
 	for _, h := range hits {
-		if !validUUID(h.ID) {
-			continue
+		if validUUID(h.ID) {
+			ids = append(ids, h.ID)
 		}
-		m, e := s.Get(ctx, ws, h.ID)
-		if errors.Is(e, pgx.ErrNoRows) || errors.Is(e, core.ErrNotFound) {
-			continue
-		}
+	}
+	rows, err := s.DB.Query(ctx, `SELECT `+memCols+` FROM memories WHERE workspace_id=$1 AND deleted=false AND id=ANY($2::uuid[])`, ws, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	current := map[string]core.Memory{}
+	for rows.Next() {
+		m, e := scanMemory(rows)
 		if e != nil {
 			return nil, e
 		}
-		if m.Revision != h.Revision {
-			continue
-		}
-		m.Score = h.Score
-		out = append(out, m)
+		current[m.ID] = m
 	}
-	return out, nil
+	out := make([]core.Memory, 0, len(hits))
+	for _, h := range hits {
+		if m, ok := current[h.ID]; ok && m.Revision == h.Revision {
+			m.Score = h.Score
+			out = append(out, m)
+		}
+	}
+	return out, rows.Err()
 }
 func (s *Store) Profile(ctx context.Context, ws string) ([]core.Memory, error) {
 	rows, e := s.DB.Query(ctx, `SELECT `+memCols+` FROM memories WHERE workspace_id=$1::uuid AND deleted=false AND kind IN ('stack','practice') ORDER BY kind,title,id LIMIT 100`, ws)

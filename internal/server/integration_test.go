@@ -146,7 +146,7 @@ func TestOwnerAndMCPFlows(t *testing.T) {
 	}
 	defer mcpSession.Close()
 	tools, err := mcpSession.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 12 {
+	if err != nil || len(tools.Tools) != 13 {
 		t.Fatalf("SDK tool discovery failed: %+v %v", tools, err)
 	}
 	help, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{Name: "kasane_help", Arguments: map[string]any{}})
@@ -197,6 +197,29 @@ func TestOwnerAndMCPFlows(t *testing.T) {
 		t.Fatalf("workspace leak: %+v", leaked)
 	}
 	_, readKey := request("POST", "/api/v1/workspaces/"+wid+"/keys", map[string]string{"name": "Read", "scope": "read"}, "", true)
+	syncURL := "/api/v1/sync/" + wid
+	if status, _ := request("POST", syncURL, map[string]any{}, "", true); status != 401 {
+		t.Fatal("owner cookie accepted at device endpoint")
+	}
+	if status, _ := request("POST", syncURL, map[string]any{}, otherKey["token"].(string), false); status != 403 {
+		t.Fatal("cross-workspace pull", status)
+	}
+	if status, _ := request("POST", syncURL, map[string]any{"owner": "owner", "push": map[string]any{}}, readKey["token"].(string), false); status != 403 {
+		t.Fatal("read-only push", status)
+	}
+	if status, out := request("POST", "/api/v1/agent/start", map[string]any{"task": "deploy"}, readKey["token"].(string), false); status != 200 || !strings.Contains(fmt.Sprint(out["text"]), "We build APIs") {
+		t.Fatal(status, out)
+	}
+	previewURL := "/api/v1/workspaces/" + wid + "/preview"
+	if code, _ := request("POST", previewURL, map[string]any{"task": "deploy"}, "", false); code != 403 {
+		t.Fatal("preview CSRF", code)
+	}
+	if code, res := request("POST", previewURL, map[string]any{"task": "deploy"}, "", true); code != 200 || !strings.Contains(fmt.Sprint(res["text"]), "We build APIs") {
+		t.Fatal(code, res)
+	}
+	if status, out := request("GET", "/api/v1/workspaces/"+wid+"/quality", nil, "", false); status != 200 || out["calls"] != float64(1) {
+		t.Fatal(status, out)
+	}
 	denied := call("kasane_forget", map[string]any{"id": mid}, readKey["token"].(string))
 	if denied["isError"] != true {
 		t.Fatal("read-only key deleted memory")

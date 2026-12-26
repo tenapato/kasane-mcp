@@ -2,6 +2,8 @@
 
 Kasane is a self-hosted memory service for AI agents. PostgreSQL is the source of truth. Qdrant provides sparse keyword search, with indexing handled in the background. The Go binary exposes the HTTP API and remote MCP endpoint. A separately distributed private web UI can be served by setting `WEB_DIR`.
 
+For standalone offline use, try the [Rust CLI preview](local/README.md). It runs offline until you explicitly link a workspace and start sync. See the [local-first implementation plan](docs/local-first.md) for integration milestones and performance criteria.
+
 ## Quick start
 
 Install Docker Compose (`curl` and `jq` are also used by the API provisioning example), then create a local environment file:
@@ -89,7 +91,7 @@ bearer_token_env_var = "KASANE_MCP_TOKEN"
 
 Export `KASANE_MCP_TOKEN` before starting either client. These examples use a static bearer token. Kasane does not provide OAuth. Keep tokens out of committed config files.
 
-Call `kasane_help` with `{}` for usage guidance and examples. The MCP tools are `kasane_help`, `kasane_remember`, `kasane_search`, `kasane_get`, `kasane_context`, `kasane_forget`, `kasane_profile`, `kasane_workspaces`, `kasane_workspace_create`, and `kasane_move`. Keys can access one workspace, selected workspaces, or all current and future workspaces. Multi-workspace keys supply `workspace_id` on each memory/profile call; single-workspace keys can omit it. Workspace creation is a separate permission for multi-workspace write keys. See [`docs/api.md`](docs/api.md) for request fields and response shapes.
+Call `kasane_help` with `{}` for usage guidance and examples. The MCP tools are `kasane_start`, `kasane_help`, `kasane_remember`, `kasane_search`, `kasane_get`, `kasane_context`, `kasane_forget`, `kasane_profile`, `kasane_workspaces`, `kasane_workspace_create`, and `kasane_move`. Keys can access one workspace, selected workspaces, or all current and future workspaces. Multi-workspace keys supply `workspace_id` on each memory/profile call; single-workspace keys can omit it. Workspace creation is a separate permission for multi-workspace write keys. See [`docs/api.md`](docs/api.md) for request fields and response shapes.
 
 ## Configuration
 
