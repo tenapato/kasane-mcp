@@ -13,4 +13,4 @@ The module targets Go 1.26 and the production image compiles with Go 1.27.1. Kee
 
 Integration tests use PostgreSQL and Qdrant. Set `KASANE_TEST_DATABASE_URL` and `KASANE_TEST_QDRANT_URL` when running them locally, with an isolated database or schema. Store writes commit to PostgreSQL before indexing, so tests should assert durable state separately from eventual search state.
 
-The HTTP contract and MCP behavior are documented in [`docs/implementation.md`](docs/implementation.md). Update it when an endpoint, tool, environment variable, or operational assumption changes. Report security issues privately as described in [`SECURITY.md`](SECURITY.md).
+The HTTP contract and MCP behavior are documented in [the API guide](docs/api.md) and [reader trial guide](docs/rust-reader.md). Update the relevant guide when an endpoint, tool, environment variable, or operational assumption changes. Report security issues privately as described in [`SECURITY.md`](SECURITY.md).

@@ -2,26 +2,54 @@ package store
 
 import (
 	"context"
+	_ "embed"
+	"github.com/jackc/pgx/v5"
 	"github.com/tenapato/kasane-mcp/internal/core"
 	"time"
 )
 
+//go:embed task.sql
+var taskSQL string
+
+type taskQuery interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
 // Task includes a possible 51st note to signal overflow to the packer.
-func (s *Store) Task(ctx context.Context, ws, task string) (notes, profile []core.Memory, err error) {
-	rows, e := s.DB.Query(ctx, `WITH selected AS (
- (SELECT `+memCols+`,ts_rank(search_vector,websearch_to_tsquery('simple',$2)) AS score
- FROM memories WHERE workspace_id=$1 AND NOT deleted AND kind='memory' AND $2<>'' AND search_vector @@ websearch_to_tsquery('simple',$2)
- ORDER BY score DESC,updated_at DESC,id LIMIT 51)
- UNION ALL SELECT `+memCols+`,0 FROM memories WHERE workspace_id=$1 AND NOT deleted AND kind<>'memory'
- ) SELECT * FROM selected ORDER BY score DESC,kind,title,id`, ws, task)
+func (s *Store) Task(ctx context.Context, ws, task string) ([]core.Memory, []core.Memory, error) {
+	return queryTask(ctx, s.DB, ws, task)
+}
+
+// CompareTask holds the exporting transaction open only for the duration of
+// the bounded comparison. A worker importing this snapshot sees the same
+// authorized rows even when another client edits the workspace concurrently.
+func (s *Store) CompareTask(ctx context.Context, ws, task string, compare func(string, []core.Memory, []core.Memory)) ([]core.Memory, []core.Memory, error) {
+	tx, e := s.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if e != nil {
+		return nil, nil, e
+	}
+	defer tx.Rollback(ctx)
+	var snapshot string
+	if e = tx.QueryRow(ctx, "SELECT pg_export_snapshot()").Scan(&snapshot); e != nil {
+		return nil, nil, e
+	}
+	notes, profile, e := queryTask(ctx, tx, ws, task)
+	if e != nil {
+		return nil, nil, e
+	}
+	compare(snapshot, notes, profile)
+	return notes, profile, nil
+}
+
+func queryTask(ctx context.Context, db taskQuery, ws, task string) (notes, profile []core.Memory, err error) {
+	rows, e := db.Query(ctx, taskSQL, ws, task)
 	if e != nil {
 		return nil, nil, e
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var m core.Memory
-		var indexed bool
-		if e = rows.Scan(&m.Kind, &m.ID, &m.WorkspaceID, &m.Title, &m.Content, &m.Tags, &m.Source, &m.Revision, &m.IndexedRevision, &indexed, &m.CreatedAt, &m.UpdatedAt, &m.Deleted, &m.Score); e != nil {
+		if e = rows.Scan(&m.Kind, &m.ID, &m.WorkspaceID, &m.Title, &m.Content, &m.Source, &m.Revision); e != nil {
 			return nil, nil, e
 		}
 		if m.Kind == "memory" {

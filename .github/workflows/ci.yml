@@ -25,11 +25,17 @@ jobs:
         with:
           go-version: '1.27.1'
           cache: true
-      - run: cargo build --locked --release --manifest-path local/Cargo.toml
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable build --locked --release --manifest-path local/Cargo.toml
+      - run: cargo +stable fmt --manifest-path hosted/Cargo.toml --check
+      - run: cargo +stable fmt --manifest-path reader/Cargo.toml --check
+      - run: cargo +stable clippy --manifest-path reader/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo +stable build --release --locked --manifest-path reader/Cargo.toml
       - run: go test ./...
         env:
+          KASANE_TEST_READER_BIN: ${{ github.workspace }}/reader/target/release/kasane-reader
           KASANE_TEST_LOCAL_BIN: ${{ github.workspace }}/local/target/release/kasane-local
-          KASANE_TEST_DATABASE_URL: postgres://kasane:kasane-ci@localhost:5432/kasane?sslmode=disable
+          KASANE_TEST_DATABASE_URL: postgres://kasane:kasane-ci@127.0.0.1:5432/kasane?sslmode=disable
           KASANE_TEST_QDRANT_URL: http://localhost:6333
       - run: go vet ./...
   local:

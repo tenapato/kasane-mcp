@@ -106,6 +106,9 @@ func (a *App) start(ctx context.Context, in startInput) (taskResult, error) {
 	if len(query) > 2048 || len(in.Rules) > 64 {
 		return out, core.ErrInvalid
 	}
+	if len(in.Rules) == 0 {
+		return a.simpleTask(ctx, id.Workspace, query, n, true)
+	}
 	// Fetch lexical hits and conventions together, including unindexed edits.
 	notes, profile, e := a.store.Task(ctx, id.Workspace, query)
 	if e != nil {
@@ -113,48 +116,46 @@ func (a *App) start(ctx context.Context, in startInput) (taskResult, error) {
 	}
 	out.Selection = "postgres"
 	required := 0
-	if len(in.Rules) > 0 {
-		// Resolve only practices present in this snapshot. Pin exact revisions
-		// before sending any explicitly selected candidates to Kaname.
-		practices := map[string]int64{}
-		for _, m := range profile {
-			if m.Kind == "practice" {
-				practices[m.ID] = m.Revision
+	// Resolve only practices present in this snapshot. Pin exact revisions
+	// before sending any explicitly selected candidates to Kaname.
+	practices := map[string]int64{}
+	for _, m := range profile {
+		if m.Kind == "practice" {
+			practices[m.ID] = m.Revision
+		}
+	}
+	priority := map[string]int{}
+	for i, ref := range in.Rules {
+		revision, ok := practices[ref.ID]
+		if !ok {
+			return out, core.ErrInvalid
+		}
+		delete(practices, ref.ID)
+		if ref.ExpectedRevision != 0 && revision != ref.ExpectedRevision {
+			return out, core.ErrConflict
+		}
+		in.Rules[i].ExpectedRevision = revision
+		if ref.Required {
+			priority[ref.ID] = 2
+		}
+	}
+	limited, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	selection, err := a.relevance(limited, id.Workspace, relevanceInput{Task: query, Paths: in.Paths, Rules: in.Rules})
+	cancel()
+	out.Selection = "fallback"
+	if err == nil {
+		out.Selection = selection.Mode
+		out.Advice = &selection.Response
+		for _, d := range selection.Decisions {
+			if d.Include && priority[d.RuleID] == 0 {
+				priority[d.RuleID] = 1
 			}
 		}
-		priority := map[string]int{}
-		for i, ref := range in.Rules {
-			revision, ok := practices[ref.ID]
-			if !ok {
-				return out, core.ErrInvalid
-			}
-			delete(practices, ref.ID)
-			if ref.ExpectedRevision != 0 && revision != ref.ExpectedRevision {
-				return out, core.ErrConflict
-			}
-			in.Rules[i].ExpectedRevision = revision
-			if ref.Required {
-				priority[ref.ID] = 2
-			}
-		}
-		limited, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-		selection, err := a.relevance(limited, id.Workspace, relevanceInput{Task: query, Paths: in.Paths, Rules: in.Rules})
-		cancel()
-		out.Selection = "fallback"
-		if err == nil {
-			out.Selection = selection.Mode
-			out.Advice = &selection.Response
-			for _, d := range selection.Decisions {
-				if d.Include && priority[d.RuleID] == 0 {
-					priority[d.RuleID] = 1
-				}
-			}
-		}
-		sort.SliceStable(profile, func(i, j int) bool { return priority[profile[i].ID] > priority[profile[j].ID] })
-		for _, m := range profile {
-			if priority[m.ID] == 2 {
-				required++
-			}
+	}
+	sort.SliceStable(profile, func(i, j int) bool { return priority[profile[i].ID] > priority[profile[j].ID] })
+	for _, m := range profile {
+		if priority[m.ID] == 2 {
+			required++
 		}
 	}
 	out.ContextResult, out.Matches = packTask(notes, profile, required, n)
@@ -187,7 +188,10 @@ func (a *App) quality(w http.ResponseWriter, r *http.Request) {
 		a.failure(w, e)
 		return
 	}
-	respond(w, 200, report)
+	respond(w, 200, struct {
+		store.QualityReport
+		Reader map[string]any `json:"reader,omitempty"`
+	}{report, a.reader.stats(r.PathValue("workspace"))})
 }
 
 // packTask receives only authorized, ranked rows. Required practices lead the profile.
@@ -232,12 +236,11 @@ func (a *App) previewTask(w http.ResponseWriter, r *http.Request) {
 		a.failure(w, core.ErrInvalid)
 		return
 	}
-	notes, profile, e := a.store.Task(r.Context(), r.PathValue("workspace"), in.Task)
+	result, e := a.simpleTask(r.Context(), r.PathValue("workspace"), in.Task, n, false)
 	if e != nil {
 		a.failure(w, e)
 		return
 	}
-	packed, matches := packTask(notes, profile, 0, n)
 	w.Header().Set("Cache-Control", "no-store")
-	respond(w, 200, taskResult{ContextResult: packed, Matches: matches, Selection: "postgres"})
+	respond(w, 200, result)
 }
