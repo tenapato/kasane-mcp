@@ -19,3 +19,6 @@ docs/store-contract.md
 secrets/
 
 /local/target/
+
+/reader/target/
+/hosted/target/

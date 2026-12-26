@@ -2,7 +2,7 @@
 
 Kasane is a self-hosted memory service for AI agents. PostgreSQL is the source of truth. Qdrant provides sparse keyword search, with indexing handled in the background. The Go binary exposes the HTTP API and remote MCP endpoint. A separately distributed private web UI can be served by setting `WEB_DIR`.
 
-For standalone offline use, try the [Rust CLI preview](local/README.md). It runs offline until you explicitly link a workspace and start sync. See the [local-first implementation plan](docs/local-first.md) for integration milestones and performance criteria.
+For standalone offline use, try the [Rust CLI preview](local/README.md). It runs offline until you explicitly link a workspace and start sync. See the [local-first implementation plan](docs/local-first.md) for integration milestones and performance criteria. The optional [hosted Rust reader trial](docs/rust-reader.md) compares scoped task reads with Go and is disabled by default.
 
 ## Quick start
 

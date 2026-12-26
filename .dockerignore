@@ -10,3 +10,6 @@ secrets
 /kasane
 
 local/
+
+reader/target/
+hosted/target/

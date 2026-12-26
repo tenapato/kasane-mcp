@@ -6,6 +6,7 @@ publish = false
 license = "MIT"
 
 [dependencies]
+kasane-context = { path = "../hosted" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 rusqlite = { version = "0.44", features = ["bundled"] }

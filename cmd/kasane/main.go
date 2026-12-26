@@ -147,10 +147,14 @@ func run() error {
 	if e != nil {
 		return fmt.Errorf("DECISION_FEEDBACK_RETENTION_DAYS must be 0..365")
 	}
-	app, e := server.New(s, q, server.Config{DecisionFeedbackRetentionDays: feedbackDays, DecisionAPIURL: os.Getenv("DECISION_API_URL"), DecisionAPIToken: decisionToken, MCPPublicURL: os.Getenv("MCP_PUBLIC_URL"), PublicURL: env("PUBLIC_URL", "http://localhost:9090"), WebDir: os.Getenv("WEB_DIR"), TrustedProxyCIDRs: os.Getenv("TRUSTED_PROXY_CIDRS")})
+	app, e := server.New(s, q, server.Config{Reader: server.ReaderConfig{
+		Mode: os.Getenv("RUST_READER_MODE"), Binary: env("RUST_READER_BINARY", "/usr/local/bin/kasane-reader"),
+		DSNFile: os.Getenv("RUST_READER_DSN_FILE"), Workspaces: os.Getenv("RUST_READER_WORKSPACES"),
+	}, DecisionFeedbackRetentionDays: feedbackDays, DecisionAPIURL: os.Getenv("DECISION_API_URL"), DecisionAPIToken: decisionToken, MCPPublicURL: os.Getenv("MCP_PUBLIC_URL"), PublicURL: env("PUBLIC_URL", "http://localhost:9090"), WebDir: os.Getenv("WEB_DIR"), TrustedProxyCIDRs: os.Getenv("TRUSTED_PROXY_CIDRS")})
 	if e != nil {
 		return e
 	}
+	defer app.Close()
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); app.RunWorker(ctx) }()
 	srv := http.Server{Addr: env("LISTEN_ADDR", ":9090"), Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}

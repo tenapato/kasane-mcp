@@ -24,10 +24,12 @@ import (
 )
 
 type Config struct {
+	Reader                                                                               ReaderConfig
 	PublicURL, MCPPublicURL, WebDir, TrustedProxyCIDRs, DecisionAPIURL, DecisionAPIToken string
 	DecisionFeedbackRetentionDays                                                        int
 }
 type App struct {
+	reader       *reader
 	decision     *decision.Client
 	store        *store.Store
 	index        *search.Qdrant
@@ -67,12 +69,16 @@ func New(s *store.Store, index *search.Qdrant, cfg Config) (*App, error) {
 		}
 	}
 	u, _ := url.Parse(cfg.PublicURL)
+	reader, err := newReader(cfg.Reader)
+	if err != nil {
+		return nil, err
+	}
 	health := newIndexHealth()
 	gate := gatedIndex{health: health}
 	if index != nil {
 		gate.index = index
 	}
-	a := &App{decision: client, store: s, index: index, indexHealth: health, search: &search.Service{Repo: s, Index: gate}, cfg: cfg, secure: u.Scheme == "https", loginLimiter: newLimiter()}
+	a := &App{reader: reader, decision: client, store: s, index: index, indexHealth: health, search: &search.Service{Repo: s, Index: gate}, cfg: cfg, secure: u.Scheme == "https", loginLimiter: newLimiter()}
 	for _, s := range strings.Split(cfg.TrustedProxyCIDRs, ",") {
 		if s = strings.TrimSpace(s); s != "" {
 			p, e := netip.ParsePrefix(s)
